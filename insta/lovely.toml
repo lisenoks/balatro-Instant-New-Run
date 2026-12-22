@@ -1,0 +1,173 @@
+[manifest]
+version = "1.0.1"
+priority = 0
+
+[[patches]]
+[patches.regex]
+target = "functions/button_callbacks.lua"
+pattern = '''(?s)(?<setup>G\.FUNCS\.start_run = function\(e, args\)[^\n]*\r?\n)(?<before>.*?)  G\.FUNCS\.wipe_on\(\)(?<events>.*?)  G\.FUNCS\.wipe_off\(\)'''
+position = "at"
+times = 1
+payload = '''
+${setup}  if G.CONTROLLER.locks.instant_run_start then return end
+  local continuing = args and args.savetext
+${before}  if continuing then
+    G.FUNCS.wipe_on()
+  else
+    G.CONTROLLER.locks.instant_run_start = true
+    G.insta_hold_until = love.timer.getTime() + 0.6
+  end${events}  if continuing then G.FUNCS.wipe_off() end'''
+
+[[patches]]
+[patches.pattern]
+target = "game.lua"
+pattern = "local saveTable = args.savetext or nil"
+position = "after"
+match_indent = true
+times = 1
+payload = "self.instant_run_intro = not saveTable"
+
+[[patches]]
+[patches.pattern]
+target = "game.lua"
+pattern = "G.VIEWING_DECK = nil"
+position = "after"
+match_indent = true
+times = 1
+payload = "self.instant_run_intro = nil"
+
+[[patches]]
+[patches.regex]
+target = "game.lua"
+pattern = '''(?s)    (?<lock>G\.CONTROLLER\.locks\.load = true.*?G\.CONTROLLER\.locks\.load = nil.*?\}\)\))'''
+position = "at"
+times = 1
+payload = '''
+    if saveTable then
+        ${lock}
+    end'''
+
+[[patches]]
+[patches.pattern]
+target = "game.lua"
+pattern = "delay(0.5)"
+position = "at"
+match_indent = true
+times = 1
+payload = "if saveTable then delay(0.5) end"
+
+[[patches]]
+[patches.regex]
+target = "game.lua"
+pattern = '''(?s)(?<intro>function Game:update_blind_select\(dt\).*?)                play_sound\('cancel'\)(?<box>.*?)                G\.ROOM\.jiggle = G\.ROOM\.jiggle \+ 3'''
+position = "at"
+times = 1
+payload = '''
+${intro}                if not G.instant_run_intro then play_sound('cancel') end${box}                if G.instant_run_intro then
+                    G.blind_select:align_to_major()
+                    G.blind_select:hard_set_VT()
+                    G.blind_select.UIRoot:initialize_VT()
+                    G.instant_run_intro = nil
+                    G.insta_hold_until = nil
+                else
+                    G.ROOM.jiggle = G.ROOM.jiggle + 3
+                end'''
+
+[[patches]]
+[patches.pattern]
+target = "functions/common_events.lua"
+pattern = "function ease_background_colour(args)"
+position = "after"
+match_indent = true
+times = 1
+payload = '''
+    local ease_value = ease_value
+    if G.instant_run_intro then
+        ease_value = function(ref_table, ref_value, delta)
+            ref_table[ref_value] = ref_table[ref_value] + delta
+        end
+    end'''
+
+[[patches]]
+[patches.pattern]
+target = "functions/common_events.lua"
+pattern = "function ease_colour(old_colour, new_colour, delay)"
+position = "after"
+match_indent = true
+times = 1
+payload = '''
+    if G.instant_run_intro then
+        for i = 1, 4 do old_colour[i] = new_colour[i] end
+        return
+    end'''
+
+# Mouse 5 reroll
+[[patches]]
+[patches.copy]
+target = "main.lua"
+position = "append"
+sources = []
+payload = '''
+do
+    local reroll_button = 5
+    local original_mousepressed = love.mousepressed
+
+    function love.mousepressed(x, y, button, istouch, presses)
+        if button ~= reroll_button or istouch or G.STAGE ~= G.STAGES.RUN
+            or G.screenwipe or G.CONTROLLER.text_input_hook then
+            return original_mousepressed(x, y, button, istouch, presses)
+        end
+
+        if G.CONTROLLER.locks.instant_run_start then return end
+        local run = G.GAME
+        if not (run and run.selected_back and run.pseudorandom and run.pseudorandom.seed) then
+            return original_mousepressed(x, y, button, istouch, presses)
+        end
+
+        -- Abandoning an unfinished run has the same effect on streaks as holding R.
+        if not run.won and not run.seeded and not run.challenge then
+            G.PROFILES[G.SETTINGS.profile].high_scores.current_streak.amt = 0
+        end
+
+        -- restart_button tells Balatro to use the active deck, even if another was previewed.
+        G.FUNCS.start_run({config = {id = 'restart_button'}}, {
+            stake = run.stake,
+            challenge = run.challenge and run.challenge_tab or nil,
+            quick_reroll_previous_seed = run.pseudorandom.seed,
+        })
+    end
+end
+'''
+
+[[patches]]
+[patches.pattern]
+target = "game.lua"
+pattern = "self.GAME.pseudorandom.seed = args.seed or *"
+position = "after"
+match_indent = true
+times = 1
+payload = '''
+if args.quick_reroll_previous_seed then
+    -- Keep normal unseeded run rules while replacing the fixed tutorial seed or a duplicate.
+    if self.GAME.pseudorandom.seed == 'TUTORIAL' then
+        self.GAME.pseudorandom.seed = generate_starting_seed()
+    end
+    while self.GAME.pseudorandom.seed == args.quick_reroll_previous_seed do
+        self.GAME.pseudorandom.seed = random_string(8)
+    end
+end
+'''
+
+[[patches]]
+[patches.regex]
+target = "main.lua"
+pattern = '''(?<draw>if love\.draw then love\.draw\(\) end\s+)love\.graphics\.present\(\)'''
+position = "at"
+times = 1
+payload = '''
+${draw}if G.insta_hold_until and (love.timer.getTime() >= G.insta_hold_until
+    or G.OVERLAY_TUTORIAL or G.OVERLAY_MENU or G.screenwipe) then
+    G.insta_hold_until = nil
+end
+if not G.insta_hold_until then love.graphics.present() end
+'''
